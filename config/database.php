@@ -43,6 +43,57 @@ return [
             'transaction_mode' => 'DEFERRED',
         ],
 
+        /*
+         * Plantilla de conexión a las bases operativas de las agencias.
+         *
+         * El ETL sobrescribe 'database' por cada tenant con
+         * Config::set('database.connections.tenant.database', $base) seguido de
+         * DB::purge('tenant'). El nombre de la base sale de licencia.licencia_base.
+         *
+         * Las credenciales salen del .env y son de SOLO LECTURA. No se usan
+         * licencia.user_db / licencia.pass_db: están vacías en las 75 filas y,
+         * además, la pantalla de edición de licencias las manda al navegador.
+         */
+        'tenant' => [
+            'driver' => 'mysql',
+            'host' => env('TENANT_DB_HOST', '127.0.0.1'),
+            'port' => env('TENANT_DB_PORT', '3306'),
+            'database' => null, // lo setea el ETL por tenant
+            'username' => env('TENANT_DB_USERNAME'),
+            'password' => env('TENANT_DB_PASSWORD'),
+            'charset' => 'utf8mb4',
+            'collation' => 'utf8mb4_unicode_ci',
+            'prefix' => '',
+            'prefix_indexes' => true,
+            // Las bases legacy tienen fechas '0000-00-00' y columnas NOT NULL sin
+            // default; en modo estricto MySQL las rechaza y el ETL se cae leyendo.
+            'strict' => false,
+            'engine' => null,
+            'options' => extension_loaded('pdo_mysql') ? array_filter([
+                \PDO::ATTR_TIMEOUT => (int) env('TENANT_DB_TIMEOUT', 15),
+            ]) : [],
+        ],
+
+        /*
+         * Datamart de reportería. Base propia para que las tablas dm_* no se
+         * mezclen con el esquema legacy de witwan_brain y puedan versionarse
+         * con migraciones de verdad.
+         */
+        'datamart' => [
+            'driver' => 'mysql',
+            'host' => env('DATAMART_DB_HOST', env('DB_HOST', '127.0.0.1')),
+            'port' => env('DATAMART_DB_PORT', env('DB_PORT', '3306')),
+            'database' => env('DATAMART_DB_DATABASE', 'witwan_datamart'),
+            'username' => env('DATAMART_DB_USERNAME', env('DB_USERNAME', 'root')),
+            'password' => env('DATAMART_DB_PASSWORD', env('DB_PASSWORD', '')),
+            'charset' => 'utf8mb4',
+            'collation' => 'utf8mb4_unicode_ci',
+            'prefix' => '',
+            'prefix_indexes' => true,
+            'strict' => true,
+            'engine' => null,
+        ],
+
         'mysql' => [
             'driver' => 'mysql',
             'url' => env('DB_URL'),
