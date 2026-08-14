@@ -3,7 +3,7 @@
 namespace App\Services\Etl;
 
 use Illuminate\Database\Connection;
-use Illuminate\Support\Collection;
+use Illuminate\Support\LazyCollection;
 
 /**
  * Extrae las ventas de una agencia, ya agregadas.
@@ -32,8 +32,12 @@ class ExtractorVentas
      * Cada celda trae el importe en su moneda original; la conversión a dólares
      * se hace después, al escribir en el datamart, porque el grano incluye la
      * moneda y por lo tanto sigue siendo exacta.
+     *
+     * Devuelve un cursor y no una colección: las agencias grandes producen
+     * decenas de miles de celdas, y materializarlas todas junto con el array
+     * agrupado agota la memoria del proceso.
      */
-    public function extraer(Connection $c, string $desde): Collection
+    public function extraer(Connection $c, string $desde): LazyCollection
     {
         $anulados = "'".implode("','", self::ESTADOS_ANULADOS)."'";
 
@@ -65,7 +69,7 @@ class ExtractorVentas
                 SUM(CASE WHEN {$esAnulado} THEN 1 ELSE 0 END) AS cant_anuladas
             ")
             ->groupBy('anio_venta', 'mes_venta', 'anio_viaje', 'mes_viaje', 'ciudad_origen', 'tipo_producto', 'moneda')
-            ->get();
+            ->cursor();
     }
 
     /**

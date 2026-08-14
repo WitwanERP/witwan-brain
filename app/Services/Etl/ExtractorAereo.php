@@ -3,7 +3,7 @@
 namespace App\Services\Etl;
 
 use Illuminate\Database\Connection;
-use Illuminate\Support\Collection;
+use Illuminate\Support\LazyCollection;
 
 /**
  * Extrae la demanda aérea de una agencia, por ruta origen-destino.
@@ -17,7 +17,7 @@ use Illuminate\Support\Collection;
  */
 class ExtractorAereo
 {
-    public function extraer(Connection $c, string $desde): Collection
+    public function extraer(Connection $c, string $desde): LazyCollection
     {
         // Cantidad de tramos por PNR, para prorratear la tarifa.
         $tramosPorPnr = $c->table('pnrsegment')
@@ -53,6 +53,6 @@ class ExtractorAereo
                 ) AS dias_anticipacion
             ")
             ->groupBy('anio_emision', 'mes_emision', 'anio_vuelo', 'mes_vuelo', 'origen', 'destino', 'aerolinea', 'moneda')
-            ->get();
+            ->cursor();
     }
 }

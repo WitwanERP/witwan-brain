@@ -34,6 +34,9 @@ class ConformadorDestinos
 
     private bool $cargado = false;
 
+    /** Timestamp compartido: crear un Carbon por destino nuevo pesa de más. */
+    private ?string $ahora = null;
+
     public function __construct(private NormalizadorNombre $norm) {}
 
     /** Ids provisorios para el modo simulación, que no puede tocar la base. */
@@ -195,8 +198,8 @@ class ConformadorDestinos
             'confianza' => $paisId === 0 ? 'revisar' : 'alta',
             'agencias_que_lo_usan' => 0,
             'ventas_usd_acum' => 0,
-            'created_at' => now(),
-            'updated_at' => now(),
+            'created_at' => $this->ahora ??= now()->toDateTimeString(),
+            'updated_at' => $this->ahora,
         ]);
     }
 

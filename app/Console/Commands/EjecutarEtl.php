@@ -10,6 +10,7 @@ use App\Services\Etl\TipoCambio;
 use Illuminate\Console\Command;
 use Illuminate\Database\Connection;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\LazyCollection;
 
 /**
  * Carga el datamart de industria con las ventas de todas las agencias.
@@ -105,13 +106,19 @@ class EjecutarEtl extends Command
         $agenciaId = $seco ? 0 : $this->registrarAgencia($key, $tenant);
         $runId = $seco ? 0 : $this->abrirRun($base);
 
-        [$datos, $error] = $this->conexion->intentar($base, function (Connection $c) use ($desde, $base, $seco) {
+        // El armado ocurre dentro del closure a propósito: extraer() devuelve un
+        // cursor, y la conexión 'tenant' se reapunta a otra base en cuanto se
+        // procesa el siguiente tenant. Consumirlo afuera dejaría el cursor
+        // colgando de una conexión que ya cambió de base.
+        [$datos, $error] = $this->conexion->intentar($base, function (Connection $c) use ($desde, $base, $seco, $agenciaId) {
             $monedaBasica = $this->extractor->monedaBasica($c);
+            $tc = TipoCambio::derivarDe($c, $monedaBasica, $desde);
+            $destinos = $this->conformador->conformarPara($c, $base, ! $seco);
 
             return [
-                'tc' => TipoCambio::derivarDe($c, $monedaBasica, $desde),
-                'destinos' => $this->conformador->conformarPara($c, $base, ! $seco),
-                'celdas' => $this->extractor->extraer($c, $desde),
+                'tc' => $tc,
+                'destinos' => $destinos,
+                'armado' => $this->armarFilas($this->extractor->extraer($c, $desde), $tc, $destinos['mapa'], $agenciaId),
                 'moneda_basica' => $monedaBasica,
             ];
         });
@@ -126,7 +133,7 @@ class EjecutarEtl extends Command
             return $vacio;
         }
 
-        $armado = $this->armarFilas($datos, $agenciaId);
+        $armado = $datos['armado'];
 
         if ($seco) {
             $this->mostrarResumen($base, $armado, $datos);
@@ -138,7 +145,7 @@ class EjecutarEtl extends Command
         $aereo = $this->procesarAereo($base, $agenciaId, $desde, $datos['tc']);
         $this->guardarRechazos($runId, $base, $armado['rechazos']);
         $this->actualizarRangoAgencia($agenciaId, $armado['filas']);
-        $this->cerrarRun($runId, 'ok', null, count($datos['celdas']), count($armado['filas']), array_sum($armado['rechazos']));
+        $this->cerrarRun($runId, 'ok', null, $armado['leidas'], count($armado['filas']), array_sum($armado['rechazos']));
 
         $this->line(sprintf(
             '  <fg=green>✓</> %-24s %5d celdas  USD %14s  rutas aéreas: %-5d rechazos: %d',
@@ -153,19 +160,27 @@ class EjecutarEtl extends Command
      * Convierte las celdas crudas a filas del datamart: mapea el destino local
      * al conformado y pasa los importes a dólares.
      *
-     * @return array{filas: array<int, array<string, mixed>>, usd: float, rechazos: array<string, int>}
+     * Consume el cursor de a una fila y acumula sólo el array agrupado, que es
+     * mucho más chico que el resultado crudo. Materializar ambos a la vez es lo
+     * que agotaba la memoria en las agencias grandes.
+     *
+     * @param  array<int, int>  $mapa
+     * @return array{filas: array<string, array<string, mixed>>, usd: float, rechazos: array<string, int>, leidas: int}
      */
-    private function armarFilas(array $datos, int $agenciaId): array
+    private function armarFilas(LazyCollection $celdas, TipoCambio $tc, array $mapa, int $agenciaId): array
     {
-        /** @var TipoCambio $tc */
-        $tc = $datos['tc'];
-        $mapa = $datos['destinos']['mapa'];
-
         $filas = [];
         $rechazos = [];
         $usdTotal = 0.0;
+        $leidas = 0;
 
-        foreach ($datos['celdas'] as $celda) {
+        // Un string calculado una sola vez, en vez de dos objetos Carbon por
+        // fila: con decenas de miles de celdas, esos objetos eran la mayor
+        // fuente de memoria de todo el proceso.
+        $ahora = now()->toDateTimeString();
+
+        foreach ($celdas as $celda) {
+            $leidas++;
             $anio = (int) $celda->anio_venta;
             $mes = (int) $celda->mes_venta;
 
@@ -222,8 +237,8 @@ class EjecutarEtl extends Command
                     'cant_servicios' => 0,
                     'cant_reservas' => 0,
                     'cant_anuladas' => 0,
-                    'created_at' => now(),
-                    'updated_at' => now(),
+                    'created_at' => $ahora,
+                    'updated_at' => $ahora,
                 ];
             }
 
@@ -239,13 +254,10 @@ class EjecutarEtl extends Command
             $filas[$clave]['cant_anuladas'] += (int) $celda->cant_anuladas;
         }
 
-        foreach ($filas as $k => $f) {
-            $filas[$k]['ventas_usd'] = round($f['ventas_usd'], 2);
-            $filas[$k]['costo_usd'] = round($f['costo_usd'], 2);
-            $filas[$k]['renta_usd'] = round($f['renta_usd'], 2);
-        }
-
-        return ['filas' => array_values($filas), 'usd' => $usdTotal, 'rechazos' => $rechazos];
+        // Sin array_values() ni una segunda pasada de redondeo: cada copia del
+        // array pesa lo mismo que el original. El redondeo se hace por lote al
+        // insertar, donde la memoria está acotada.
+        return ['filas' => $filas, 'usd' => $usdTotal, 'rechazos' => $rechazos, 'leidas' => $leidas];
     }
 
     /**
@@ -260,13 +272,45 @@ class EjecutarEtl extends Command
      */
     private function procesarAereo(string $base, int $agenciaId, string $desde, TipoCambio $tc): int
     {
-        [$rutas, $error] = $this->conexion->intentar($base, fn (Connection $c) => $this->extractorAereo->extraer($c, $desde));
+        // Igual que en las ventas: el cursor se consume dentro del closure,
+        // mientras la conexión sigue apuntando a esta base.
+        [$filas, $error] = $this->conexion->intentar($base, fn (Connection $c) => $this->agruparRutas($this->extractorAereo->extraer($c, $desde), $tc, $agenciaId));
 
-        if ($error !== null || $rutas === null) {
+        if ($error !== null || $filas === null) {
             return 0;
         }
 
+        $dm = DB::connection('datamart');
+        [$anioCorte, $mesCorte] = array_map('intval', explode('-', substr($desde, 0, 7)));
+
+        $dm->transaction(function () use ($dm, $agenciaId, $filas, $anioCorte, $mesCorte) {
+            $dm->table('dm_hecho_aereo')
+                ->where('fk_agencia_id', $agenciaId)
+                ->whereRaw('(anio_emision * 100 + mes_emision) >= ?', [$anioCorte * 100 + $mesCorte])
+                ->delete();
+
+            foreach (array_chunk($filas, 500) as $lote) {
+                foreach ($lote as $i => $f) {
+                    $lote[$i]['tarifa_usd'] = round($f['tarifa_usd'], 2);
+                    $lote[$i]['comision_usd'] = round($f['comision_usd'], 2);
+                }
+
+                $dm->table('dm_hecho_aereo')->insert($lote);
+            }
+        });
+
+        return count($filas);
+    }
+
+    /**
+     * Agrupa los tramos por ruta y mes, convirtiendo las tarifas a dólares.
+     *
+     * @return array<string, array<string, mixed>>
+     */
+    private function agruparRutas(LazyCollection $rutas, TipoCambio $tc, int $agenciaId): array
+    {
         $filas = [];
+        $ahora = now()->toDateTimeString();
 
         foreach ($rutas as $r) {
             $origen = mb_substr((string) $r->origen, 0, 5);
@@ -304,8 +348,8 @@ class EjecutarEtl extends Command
                     'tarifa_usd' => 0.0,
                     'comision_usd' => 0.0,
                     'dias_anticipacion_acum' => 0,
-                    'created_at' => now(),
-                    'updated_at' => now(),
+                    'created_at' => $ahora,
+                    'updated_at' => $ahora,
                 ];
             }
 
@@ -316,29 +360,10 @@ class EjecutarEtl extends Command
             $filas[$clave]['dias_anticipacion_acum'] += (int) $r->dias_anticipacion;
         }
 
-        foreach ($filas as $k => $f) {
-            $filas[$k]['tarifa_usd'] = round($f['tarifa_usd'], 2);
-            $filas[$k]['comision_usd'] = round($f['comision_usd'], 2);
-        }
-
-        $dm = DB::connection('datamart');
-        [$anioCorte, $mesCorte] = array_map('intval', explode('-', substr($desde, 0, 7)));
-
-        $dm->transaction(function () use ($dm, $agenciaId, $filas, $anioCorte, $mesCorte) {
-            $dm->table('dm_hecho_aereo')
-                ->where('fk_agencia_id', $agenciaId)
-                ->whereRaw('(anio_emision * 100 + mes_emision) >= ?', [$anioCorte * 100 + $mesCorte])
-                ->delete();
-
-            foreach (array_chunk(array_values($filas), 500) as $lote) {
-                $dm->table('dm_hecho_aereo')->insert($lote);
-            }
-        });
-
-        return count($filas);
+        return $filas;
     }
 
-    /** @param array<int, array<string, mixed>> $filas */
+    /** @param array<string, array<string, mixed>> $filas */
     private function escribir(int $agenciaId, array $filas, string $desde): void
     {
         $dm = DB::connection('datamart');
@@ -353,7 +378,15 @@ class EjecutarEtl extends Command
                 ->whereRaw('(anio_venta * 100 + mes_venta) >= ?', [$anio * 100 + $mes])
                 ->delete();
 
+            // array_chunk descarta las claves compuestas y devuelve listas, que
+            // es lo que espera insert().
             foreach (array_chunk($filas, 500) as $lote) {
+                foreach ($lote as $i => $f) {
+                    $lote[$i]['ventas_usd'] = round($f['ventas_usd'], 2);
+                    $lote[$i]['costo_usd'] = round($f['costo_usd'], 2);
+                    $lote[$i]['renta_usd'] = round($f['renta_usd'], 2);
+                }
+
                 $dm->table('dm_hecho_venta')->insert($lote);
             }
         });
