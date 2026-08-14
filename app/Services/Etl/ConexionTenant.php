@@ -2,7 +2,6 @@
 
 namespace App\Services\Etl;
 
-use App\Services\TenantClassifier;
 use Illuminate\Database\Connection;
 use Illuminate\Support\Facades\Config;
 use Illuminate\Support\Facades\DB;
@@ -17,8 +16,6 @@ use Throwable;
  */
 class ConexionTenant
 {
-    public function __construct(private TenantClassifier $classifier) {}
-
     /**
      * Reapunta la conexión 'tenant' a la base indicada.
      *
@@ -52,21 +49,29 @@ class ConexionTenant
         }
     }
 
+    /** Valor de licencia.app_type que marca un entorno productivo. */
+    public const TIPO_PRODUCCION = 'production';
+
     /**
      * Bases de los tenants productivos, ya deduplicadas.
      *
-     * Aplica tres filtros, en este orden:
-     *  - descarta las filas de test/demo/desarrollo (TenantClassifier);
-     *  - agrupa por licencia_base, porque varias licencias son dominios
-     *    distintos sobre la misma base (witwan_tower aparece en 4 filas);
-     *  - saca las bases que son colectoras de otras, para no contar dos veces
-     *    las ventas que ya vienen por las bases individuales.
+     * El entorno lo declara `licencia.app_type`: es un dato explícito y
+     * mantenido a mano, así que se respeta tal cual, sin heurísticas encima.
+     * Si una licencia de prueba queda marcada como productiva, se corrige en la
+     * tabla y no acá.
+     *
+     * Después de ese filtro quedan dos agrupaciones:
+     *  - por licencia_base, porque varias licencias son dominios distintos
+     *    sobre la misma base (witwan_tower aparece en varias filas);
+     *  - se sacan las bases que son colectoras de otras, para no contar dos
+     *    veces las ventas que ya llegan por las bases individuales.
      *
      * @return array<string, array{base: string, pais: string, licencia_ids: int[]}>
      */
     public function tenantsProductivos(): array
     {
         $filas = DB::table('licencia')
+            ->where('app_type', self::TIPO_PRODUCCION)
             ->select('licencia_id', 'licencia_nombre', 'licencia_base', 'licencia_url', 'licencia_pais')
             ->orderBy('licencia_id')
             ->get();
@@ -81,11 +86,7 @@ class ConexionTenant
         $tenants = [];
 
         foreach ($filas as $fila) {
-            if (! $this->classifier->esProductiva($fila->licencia_nombre, $fila->licencia_base, $fila->licencia_url)) {
-                continue;
-            }
-
-            $key = $this->classifier->tenantKey($fila->licencia_base, $fila->licencia_id);
+            $key = $this->tenantKey($fila->licencia_base, $fila->licencia_id);
 
             if (in_array($key, $colectoras, true)) {
                 continue;
@@ -104,6 +105,20 @@ class ConexionTenant
         }
 
         return $tenants;
+    }
+
+    /**
+     * Clave de tenant de una fila.
+     *
+     * Varias licencias pueden compartir base: son dominios distintos sobre la
+     * misma base de datos, o sea el mismo cliente. El fallback por id evita que
+     * dos filas con la base vacía se fusionen en un tenant fantasma.
+     */
+    public function tenantKey(?string $base, int $licenciaId): string
+    {
+        $key = strtolower(trim((string) $base));
+
+        return $key === '' ? 'lic:'.$licenciaId : $key;
     }
 
     /**
