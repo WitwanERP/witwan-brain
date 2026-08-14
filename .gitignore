@@ -17,3 +17,5 @@ yarn-error.log
 /.idea
 /.vscode
 witwan_brain.sql
+witwan_brain_vacia.sql
+*:Zone.Identifier

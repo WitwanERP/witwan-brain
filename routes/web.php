@@ -3,6 +3,7 @@
 use App\Http\Controllers\Auth\LoginController;
 use App\Http\Controllers\DashboardController;
 use App\Http\Controllers\LicenciaController;
+use App\Http\Controllers\ReporteIndustriaController;
 use App\Http\Controllers\SeccionController;
 use Illuminate\Support\Facades\Route;
 
@@ -37,6 +38,10 @@ Route::middleware('auth')->group(function () {
     Route::put('licencias/{licencia}/secciones', [LicenciaController::class, 'syncSecciones'])->name('licencias.sync-secciones');
     Route::post('licencias/{licencia}/toggle-seccion', [LicenciaController::class, 'toggleSeccion'])->name('licencias.toggle-seccion');
     Route::post('licencias/{licencia}/copiar-secciones', [LicenciaController::class, 'copiarSecciones'])->name('licencias.copiar-secciones');
+
+    // Reportería de industria
+    Route::get('reportes/industria', [ReporteIndustriaController::class, 'index'])->name('reportes.industria');
+    Route::get('reportes/industria/export/{reporte}', [ReporteIndustriaController::class, 'export'])->name('reportes.export');
 });
 
 // Route model binding
