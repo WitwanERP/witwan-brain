@@ -41,6 +41,7 @@ Route::middleware('auth')->group(function () {
 
     // Reportería de industria
     Route::get('reportes/industria', [ReporteIndustriaController::class, 'index'])->name('reportes.industria');
+    Route::get('reportes/industria/pdf', [ReporteIndustriaController::class, 'pdf'])->name('reportes.pdf');
     Route::get('reportes/industria/export/{reporte}', [ReporteIndustriaController::class, 'export'])->name('reportes.export');
 });
 

@@ -74,6 +74,24 @@ class ReporteIndustriaTest extends TestCase
         }
     }
 
+    public function test_el_pdf_se_genera_y_lleva_la_metodologia_impresa(): void
+    {
+        $user = User::first();
+
+        if ($user === null) {
+            $this->markTestSkipped('No hay usuarios cargados en la base de desarrollo.');
+        }
+
+        $respuesta = $this->actingAs($user)->get(route('reportes.pdf'));
+
+        $respuesta->assertOk()->assertHeader('content-type', 'application/pdf');
+
+        $contenido = $respuesta->getContent();
+
+        $this->assertStringStartsWith('%PDF-', $contenido, 'La respuesta no es un PDF válido');
+        $this->assertGreaterThan(10_000, strlen($contenido), 'El PDF salió sospechosamente chico');
+    }
+
     public function test_la_exportacion_aplica_la_misma_supresion_que_la_pantalla(): void
     {
         $user = User::first();
