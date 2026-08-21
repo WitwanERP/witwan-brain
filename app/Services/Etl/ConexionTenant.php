@@ -17,14 +17,45 @@ use Throwable;
 class ConexionTenant
 {
     /**
+     * Conexión base tal como viene del .env.
+     *
+     * Se guarda al construir porque para() sobrescribe la config viva: sin
+     * esta copia, el host o las credenciales de una agencia quedarían como
+     * fallback de la siguiente, y el ETL leería la base equivocada sin avisar.
+     *
+     * @var array<string, mixed>
+     */
+    private array $base;
+
+    public function __construct()
+    {
+        $this->base = config('database.connections.tenant');
+    }
+
+    /**
      * Reapunta la conexión 'tenant' a la base indicada.
      *
      * purge() es obligatorio: sin él Laravel reusa el PDO ya abierto contra la
      * base anterior y el ETL leería la agencia equivocada sin dar ningún error.
+     *
+     * El host sale de licencia.host_db cuando está cargado, porque no todas las
+     * agencias viven necesariamente en el mismo servidor. Las credenciales
+     * salen del .env: por defecto las generales, y si un host tiene usuario
+     * propio se define en config('database.tenant_hosts').
      */
-    public function para(string $base): Connection
+    public function para(string $base, ?string $host = null): Connection
     {
-        Config::set('database.connections.tenant.database', $base);
+        $host = trim((string) $host) ?: (string) $this->base['host'];
+        $propias = config('database.tenant_hosts.'.$host, []);
+
+        Config::set('database.connections.tenant', array_merge($this->base, [
+            'database' => $base,
+            'host' => $host,
+            'port' => $propias['port'] ?? $this->base['port'],
+            'username' => $propias['username'] ?? $this->base['username'],
+            'password' => $propias['password'] ?? $this->base['password'],
+        ]));
+
         DB::purge('tenant');
 
         return DB::connection('tenant');
@@ -40,10 +71,10 @@ class ConexionTenant
      * @param  callable(Connection): T  $callback
      * @return array{0: T|null, 1: string|null} [resultado, error]
      */
-    public function intentar(string $base, callable $callback): array
+    public function intentar(string $base, callable $callback, ?string $host = null): array
     {
         try {
-            return [$callback($this->para($base)), null];
+            return [$callback($this->para($base, $host)), null];
         } catch (Throwable $e) {
             return [null, $e->getMessage()];
         }
@@ -66,13 +97,13 @@ class ConexionTenant
      *  - se sacan las bases que son colectoras de otras, para no contar dos
      *    veces las ventas que ya llegan por las bases individuales.
      *
-     * @return array<string, array{base: string, pais: string, licencia_ids: int[]}>
+     * @return array<string, array{base: string, pais: string, host: string, licencia_ids: int[]}>
      */
     public function tenantsProductivos(): array
     {
         $filas = DB::table('licencia')
             ->where('app_type', self::TIPO_PRODUCCION)
-            ->select('licencia_id', 'licencia_nombre', 'licencia_base', 'licencia_url', 'licencia_pais')
+            ->select('licencia_id', 'licencia_nombre', 'licencia_base', 'licencia_url', 'licencia_pais', 'host_db')
             ->orderBy('licencia_id')
             ->get();
 
@@ -97,6 +128,8 @@ class ConexionTenant
                     'base' => trim((string) $fila->licencia_base),
                     // El país sale de la fila de menor id, que aproxima la original.
                     'pais' => (string) $fila->licencia_pais,
+                    // host_db suele venir con un espacio adelante en el esquema legacy.
+                    'host' => trim((string) ($fila->host_db ?? '')),
                     'licencia_ids' => [],
                 ];
             }

@@ -121,7 +121,7 @@ class EjecutarEtl extends Command
                 'armado' => $this->armarFilas($this->extractor->extraer($c, $desde), $tc, $destinos['mapa'], $agenciaId),
                 'moneda_basica' => $monedaBasica,
             ];
-        });
+        }, $tenant['host'] ?? null);
 
         if ($error !== null) {
             $this->line("  <fg=red>✗</> {$base}: ".mb_substr($error, 0, 90));
@@ -142,7 +142,7 @@ class EjecutarEtl extends Command
         }
 
         $this->escribir($agenciaId, $armado['filas'], $desde);
-        $aereo = $this->procesarAereo($base, $agenciaId, $desde, $datos['tc']);
+        $aereo = $this->procesarAereo($base, $agenciaId, $desde, $datos['tc'], $tenant['host'] ?? null);
         $this->guardarRechazos($runId, $base, $armado['rechazos']);
         $this->actualizarRangoAgencia($agenciaId, $armado['filas']);
         $this->cerrarRun($runId, 'ok', null, $armado['leidas'], count($armado['filas']), array_sum($armado['rechazos']));
@@ -270,11 +270,11 @@ class EjecutarEtl extends Command
      * Es la única fuente con destino completo, ya que los tramos traen códigos
      * IATA del GDS en vez de ids de ciudad de cada catálogo local.
      */
-    private function procesarAereo(string $base, int $agenciaId, string $desde, TipoCambio $tc): int
+    private function procesarAereo(string $base, int $agenciaId, string $desde, TipoCambio $tc, ?string $host = null): int
     {
         // Igual que en las ventas: el cursor se consume dentro del closure,
         // mientras la conexión sigue apuntando a esta base.
-        [$filas, $error] = $this->conexion->intentar($base, fn (Connection $c) => $this->agruparRutas($this->extractorAereo->extraer($c, $desde), $tc, $agenciaId));
+        [$filas, $error] = $this->conexion->intentar($base, fn (Connection $c) => $this->agruparRutas($this->extractorAereo->extraer($c, $desde), $tc, $agenciaId), $host);
 
         if ($error !== null || $filas === null) {
             return 0;

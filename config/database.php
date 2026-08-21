@@ -50,8 +50,12 @@ return [
          * Config::set('database.connections.tenant.database', $base) seguido de
          * DB::purge('tenant'). El nombre de la base sale de licencia.licencia_base.
          *
+         * El host de cada agencia sale de licencia.host_db; este valor es el
+         * que se usa cuando esa columna viene vacía. Si algún host necesita
+         * credenciales propias, se declaran en 'tenant_hosts' más abajo.
+         *
          * Las credenciales salen del .env y son de SOLO LECTURA. No se usan
-         * licencia.user_db / licencia.pass_db: están vacías en las 75 filas y,
+         * licencia.user_db / licencia.pass_db: están vacías en las 76 filas y,
          * además, la pantalla de edición de licencias las manda al navegador.
          */
         'tenant' => [
@@ -176,6 +180,16 @@ return [
     | the migrations on disk haven't actually been run on the database.
     |
     */
+
+    /**
+     * Credenciales por host de tenant, cuando alguno no usa las generales.
+     * Se indexa por la IP o el nombre que figura en licencia.host_db.
+     *
+     * @see \App\Services\Etl\ConexionTenant::para()
+     */
+    'tenant_hosts' => [
+        // '10.0.0.5' => ['username' => env('TENANT_ALT_USERNAME'), 'password' => env('TENANT_ALT_PASSWORD')],
+    ],
 
     'migrations' => [
         'table' => 'migrations',
