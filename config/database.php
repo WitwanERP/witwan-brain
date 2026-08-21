@@ -73,9 +73,14 @@ return [
             // default; en modo estricto MySQL las rechaza y el ETL se cae leyendo.
             'strict' => false,
             'engine' => null,
-            'options' => extension_loaded('pdo_mysql') ? array_filter([
+            'options' => extension_loaded('pdo_mysql') ? [
                 \PDO::ATTR_TIMEOUT => (int) env('TENANT_DB_TIMEOUT', 15),
-            ]) : [],
+                // Sin esto, mysqlnd trae el resultado entero a memoria aunque se
+                // lea con cursor(), y las agencias grandes agotan el proceso.
+                // El ETL nunca consulta la misma conexión mientras itera un
+                // cursor, que es la restricción que impone leer sin buffer.
+                \PDO::MYSQL_ATTR_USE_BUFFERED_QUERY => false,
+            ] : [],
         ],
 
         /*

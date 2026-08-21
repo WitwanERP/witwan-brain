@@ -272,95 +272,101 @@ class EjecutarEtl extends Command
      */
     private function procesarAereo(string $base, int $agenciaId, string $desde, TipoCambio $tc, ?string $host = null): int
     {
-        // Igual que en las ventas: el cursor se consume dentro del closure,
-        // mientras la conexión sigue apuntando a esta base.
-        [$filas, $error] = $this->conexion->intentar($base, fn (Connection $c) => $this->agruparRutas($this->extractorAereo->extraer($c, $desde), $tc, $agenciaId), $host);
-
-        if ($error !== null || $filas === null) {
-            return 0;
-        }
-
         $dm = DB::connection('datamart');
         [$anioCorte, $mesCorte] = array_map('intval', explode('-', substr($desde, 0, 7)));
 
-        $dm->transaction(function () use ($dm, $agenciaId, $filas, $anioCorte, $mesCorte) {
-            $dm->table('dm_hecho_aereo')
-                ->where('fk_agencia_id', $agenciaId)
-                ->whereRaw('(anio_emision * 100 + mes_emision) >= ?', [$anioCorte * 100 + $mesCorte])
-                ->delete();
+        $dm->table('dm_hecho_aereo')
+            ->where('fk_agencia_id', $agenciaId)
+            ->whereRaw('(anio_emision * 100 + mes_emision) >= ?', [$anioCorte * 100 + $mesCorte])
+            ->delete();
 
-            foreach (array_chunk($filas, 500) as $lote) {
+        // Se agrupa en streaming: el cursor viene ordenado por la clave del
+        // grano, así que al cambiar de clave la celda anterior ya está completa
+        // y se puede escribir. Acumular todas las rutas antes de insertar
+        // agotaba la memoria en las agencias con mucho aéreo.
+        [$escritas, $error] = $this->conexion->intentar($base, function (Connection $c) use ($desde, $tc, $agenciaId, $dm) {
+            $ahora = now()->toDateTimeString();
+            $lote = [];
+            $actual = null;
+            $claveActual = null;
+            $escritas = 0;
+
+            $volcar = function (array &$lote, bool $forzar = false) use ($dm, &$escritas) {
+                if ($lote === [] || (! $forzar && count($lote) < 500)) {
+                    return;
+                }
+
                 foreach ($lote as $i => $f) {
                     $lote[$i]['tarifa_usd'] = round($f['tarifa_usd'], 2);
                     $lote[$i]['comision_usd'] = round($f['comision_usd'], 2);
                 }
 
                 $dm->table('dm_hecho_aereo')->insert($lote);
-            }
-        });
+                $escritas += count($lote);
+                $lote = [];
+            };
 
-        return count($filas);
-    }
+            foreach ($this->extractorAereo->extraer($c, $desde) as $r) {
+                $origen = mb_substr((string) $r->origen, 0, 5);
+                $destino = mb_substr((string) $r->destino, 0, 5);
 
-    /**
-     * Agrupa los tramos por ruta y mes, convirtiendo las tarifas a dólares.
-     *
-     * @return array<string, array<string, mixed>>
-     */
-    private function agruparRutas(LazyCollection $rutas, TipoCambio $tc, int $agenciaId): array
-    {
-        $filas = [];
-        $ahora = now()->toDateTimeString();
+                // Un tramo sin ruta no aporta nada al reporte de destinos.
+                if ($origen === '' || $destino === '') {
+                    continue;
+                }
 
-        foreach ($rutas as $r) {
-            $origen = mb_substr((string) $r->origen, 0, 5);
-            $destino = mb_substr((string) $r->destino, 0, 5);
+                $anio = (int) $r->anio_emision;
+                $mes = (int) $r->mes_emision;
+                $aerolinea = mb_substr((string) $r->aerolinea, 0, 10);
 
-            // Un tramo sin ruta no aporta nada al reporte de destinos.
-            if ($origen === '' || $destino === '') {
-                continue;
-            }
+                $clave = implode('|', [$anio, $mes, (int) $r->anio_vuelo, (int) $r->mes_vuelo, $origen, $destino, $aerolinea]);
 
-            $anio = (int) $r->anio_emision;
-            $mes = (int) $r->mes_emision;
-            $aerolinea = mb_substr((string) $r->aerolinea, 0, 10);
+                if ($clave !== $claveActual) {
+                    if ($actual !== null) {
+                        $lote[] = $actual;
+                        $volcar($lote);
+                    }
 
-            // La moneda entra en la conversión pero no en el grano: dos monedas
-            // sobre la misma ruta y mes se acumulan en dólares.
-            $tarifa = $tc->aDolares((float) $r->tarifa, (string) $r->moneda, $anio, $mes) ?? 0.0;
-            $comision = $tc->aDolares((float) $r->comision, (string) $r->moneda, $anio, $mes) ?? 0.0;
+                    $claveActual = $clave;
+                    $actual = [
+                        'fk_agencia_id' => $agenciaId,
+                        'anio_emision' => $anio,
+                        'mes_emision' => $mes,
+                        'anio_vuelo' => (int) $r->anio_vuelo,
+                        'mes_vuelo' => (int) $r->mes_vuelo,
+                        'origen' => $origen,
+                        'destino' => $destino,
+                        'aerolinea' => $aerolinea,
+                        'internacional' => (bool) $r->internacional,
+                        'tramos' => 0,
+                        'tickets' => 0,
+                        'tarifa_usd' => 0.0,
+                        'comision_usd' => 0.0,
+                        'dias_anticipacion_acum' => 0,
+                        'created_at' => $ahora,
+                        'updated_at' => $ahora,
+                    ];
+                }
 
-            $clave = implode('|', [$anio, $mes, (int) $r->anio_vuelo, (int) $r->mes_vuelo, $origen, $destino, $aerolinea]);
-
-            if (! isset($filas[$clave])) {
-                $filas[$clave] = [
-                    'fk_agencia_id' => $agenciaId,
-                    'anio_emision' => $anio,
-                    'mes_emision' => $mes,
-                    'anio_vuelo' => (int) $r->anio_vuelo,
-                    'mes_vuelo' => (int) $r->mes_vuelo,
-                    'origen' => $origen,
-                    'destino' => $destino,
-                    'aerolinea' => $aerolinea,
-                    'internacional' => (bool) $r->internacional,
-                    'tramos' => 0,
-                    'tickets' => 0,
-                    'tarifa_usd' => 0.0,
-                    'comision_usd' => 0.0,
-                    'dias_anticipacion_acum' => 0,
-                    'created_at' => $ahora,
-                    'updated_at' => $ahora,
-                ];
+                // La moneda no entra en el grano: dos monedas sobre la misma
+                // ruta y mes se acumulan ya convertidas a dólares.
+                $actual['tarifa_usd'] += $tc->aDolares((float) $r->tarifa, (string) $r->moneda, $anio, $mes) ?? 0.0;
+                $actual['comision_usd'] += $tc->aDolares((float) $r->comision, (string) $r->moneda, $anio, $mes) ?? 0.0;
+                $actual['tramos'] += (int) $r->tramos;
+                $actual['tickets'] += (int) $r->tickets;
+                $actual['dias_anticipacion_acum'] += (int) $r->dias_anticipacion;
             }
 
-            $filas[$clave]['tramos'] += (int) $r->tramos;
-            $filas[$clave]['tickets'] += (int) $r->tickets;
-            $filas[$clave]['tarifa_usd'] += $tarifa;
-            $filas[$clave]['comision_usd'] += $comision;
-            $filas[$clave]['dias_anticipacion_acum'] += (int) $r->dias_anticipacion;
-        }
+            if ($actual !== null) {
+                $lote[] = $actual;
+            }
 
-        return $filas;
+            $volcar($lote, true);
+
+            return $escritas;
+        }, $host);
+
+        return $error === null ? (int) $escritas : 0;
     }
 
     /** @param array<string, array<string, mixed>> $filas */

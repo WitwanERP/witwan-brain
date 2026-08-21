@@ -53,6 +53,17 @@ class ExtractorAereo
                 ) AS dias_anticipacion
             ")
             ->groupBy('anio_emision', 'mes_emision', 'anio_vuelo', 'mes_vuelo', 'origen', 'destino', 'aerolinea', 'moneda')
+            // El orden es parte del contrato: quien consume el cursor agrupa en
+            // streaming y vuelca cada celda al cambiar de clave, en vez de
+            // acumularlas todas. Las agencias con mucho aéreo generan decenas de
+            // miles de rutas y no entran en memoria.
+            ->orderBy('anio_emision')
+            ->orderBy('mes_emision')
+            ->orderBy('anio_vuelo')
+            ->orderBy('mes_vuelo')
+            ->orderBy('origen')
+            ->orderBy('destino')
+            ->orderBy('aerolinea')
             ->cursor();
     }
 }
