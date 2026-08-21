@@ -3,8 +3,7 @@
 namespace App\Http\Controllers;
 
 use App\Services\ReporteIndustriaService;
-use Dompdf\Dompdf;
-use Dompdf\Options;
+use App\Services\Reportes\GeneradorPdf;
 use Illuminate\Http\Request;
 use Inertia\Inertia;
 use Symfony\Component\HttpFoundation\StreamedResponse;
@@ -30,61 +29,17 @@ class ReporteIndustriaController extends Controller
     }
 
     /**
-     * Reporte completo en PDF, pensado para entregar a un tercero.
+     * Reporte general en PDF.
      *
-     * Usa el mismo servicio que la pantalla, así que la supresión por anonimato
-     * se aplica igual. La metodología va impresa en el propio documento: si el
-     * reporte se comercializa, quien lo recibe tiene que poder saber cómo se
-     * construyó y por qué algunos totales no cierran con sus partes.
+     * Delega en el mismo generador que usa el comando, así el PDF que se baja
+     * del panel y el que se genera para entregar son idénticos.
      */
-    public function pdf()
+    public function pdf(GeneradorPdf $generador)
     {
-        $datos = [
-            'resumen' => $this->reportes->resumen(),
-            'mix' => $this->reportes->mixProducto(),
-            'rutas' => $this->reportes->rutasAereas(null, 20),
-            'destinos' => $this->reportes->destinos(null, null, 20),
-            'estacionalidad' => $this->reportes->estacionalidad(),
-            'generado' => now()->format('d/m/Y H:i'),
-            'fmt' => [
-                'usd' => fn ($n) => 'USD '.number_format((float) $n, 0, ',', '.'),
-                'usdCorto' => fn ($n) => 'USD '.number_format((float) $n / 1_000_000, 1, ',', '.').' M',
-                'n' => fn ($n) => number_format((float) $n, 0, ',', '.'),
-                'pct' => fn ($n) => number_format((float) $n * 100, 1, ',', '.').'%',
-            ],
-        ];
-
-        $datos['maxMix'] = max(array_column($datos['mix']['items'], 'usd') ?: [1]);
-        $datos['maxRuta'] = max(array_column($datos['rutas']['items'], 'tramos') ?: [1]);
-        $datos['maxTrim'] = max(array_column($datos['estacionalidad']['items'], 'usd') ?: [1]);
-
-        return response($this->generarPdf($datos), 200, [
+        return response($generador->general(), 200, [
             'Content-Type' => 'application/pdf',
             'Content-Disposition' => 'attachment; filename="witwan-industria-'.now()->format('Y-m-d').'.pdf"',
         ]);
-    }
-
-    /**
-     * Render del PDF.
-     *
-     * `isRemoteEnabled` queda apagado a propósito: el documento no debe poder
-     * traer nada de la red al generarse.
-     *
-     * @param  array<string, mixed>  $datos
-     */
-    public function generarPdf(array $datos): string
-    {
-        $opciones = new Options;
-        $opciones->set('isRemoteEnabled', false);
-        $opciones->set('defaultFont', 'DejaVu Sans');
-        $opciones->set('isHtml5ParserEnabled', true);
-
-        $dompdf = new Dompdf($opciones);
-        $dompdf->loadHtml(view('reportes.industria-pdf', $datos)->render(), 'UTF-8');
-        $dompdf->setPaper('a4', 'portrait');
-        $dompdf->render();
-
-        return (string) $dompdf->output();
     }
 
     /**

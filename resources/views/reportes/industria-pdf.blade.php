@@ -106,7 +106,7 @@
 <body>
 
 <header>
-    <span class="marca">Witwan · Reporte de industria</span>
+    <span class="marca">Witwan · {{ $resumen['etiqueta'] ?? 'Reporte de industria' }}</span>
     <span class="periodo">{{ $resumen['periodo_desde'] }} — {{ $resumen['periodo_hasta'] }}</span>
 </header>
 
@@ -115,7 +115,7 @@
     <span style="float:right">Página <span class="pagina"></span></span>
 </footer>
 
-<h1>El mercado en cifras</h1>
+<h1>{{ $titulo ?? 'El mercado en cifras' }}</h1>
 <p class="bajada">
     Consolidado de ventas de {{ $resumen['agencias'] }} agencias de viaje,
     entre {{ $resumen['periodo_desde'] }} y {{ $resumen['periodo_hasta'] }}.
